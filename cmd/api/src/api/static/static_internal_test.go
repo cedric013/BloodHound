@@ -24,10 +24,11 @@ import (
 	"os"
 	"testing"
 
-	"github.com/specterops/bloodhound/cmd/api/src/api"
-	"github.com/specterops/bloodhound/cmd/api/src/vendormocks/io/fs"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+
+	"github.com/specterops/bloodhound/cmd/api/src/api"
+	"github.com/specterops/bloodhound/cmd/api/src/vendormocks/io/fs"
 )
 
 func TestBHCEStaticHandler(t *testing.T) {
@@ -62,12 +63,34 @@ func TestBHCEStaticHandler(t *testing.T) {
 		})
 		assetsTestMockFile.EXPECT().Close()
 
-		if req, err := http.NewRequest("GET", "", nil); err != nil {
+		if req, err := http.NewRequest("GET", "/test.html", nil); err != nil {
 			t.Fatalf("Failed to create request: %v", err)
 		} else {
 			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			require.Equal(t, http.StatusOK, response.Code)
+			require.Equal(t, expectedOutput, response.Body.String())
+			require.Equal(t, "text/html; charset=utf-8", response.Header().Get("Content-Type"))
+		}
+	})
 
-			req.RequestURI = "/test.html"
+	t.Run("success - asset exists with query string", func(t *testing.T) {
+		mockFS.EXPECT().Open(gomock.Eq("assets/test.html")).Return(assetsTestMockFile, nil)
+		assetsTestMockFile.EXPECT().Stat().Return(mockFileInfo, nil)
+		mockFileInfo.EXPECT().Name().Return("test.html")
+		assetsTestMockFile.EXPECT().Read(gomock.AssignableToTypeOf([]byte{})).DoAndReturn(func(target []byte) (int, error) {
+			for idx, b := range []byte(expectedOutput) {
+				target[idx] = b
+			}
+
+			return len(expectedOutput), io.EOF
+		})
+		assetsTestMockFile.EXPECT().Close()
+
+		if req, err := http.NewRequest("GET", "/test.html?v=123", nil); err != nil {
+			t.Fatalf("Failed to create request: %v", err)
+		} else {
+			response := httptest.NewRecorder()
 
 			handler.ServeHTTP(response, req)
 			require.Equal(t, http.StatusOK, response.Code)
@@ -91,13 +114,10 @@ func TestBHCEStaticHandler(t *testing.T) {
 		}).Times(1)
 		assetsIndexMockFile.EXPECT().Close().Times(1)
 
-		if req, err := http.NewRequest("GET", "", nil); err != nil {
+		if req, err := http.NewRequest("GET", "/ui/missing.pdf", nil); err != nil {
 			t.Fatalf("Failed to create request: %v", err)
 		} else {
 			response := httptest.NewRecorder()
-
-			req.RequestURI = "/ui/missing.pdf"
-
 			handler.ServeHTTP(response, req)
 			require.Equal(t, http.StatusOK, response.Code)
 			require.Equal(t, expectedOutput, response.Body.String())
@@ -109,13 +129,10 @@ func TestBHCEStaticHandler(t *testing.T) {
 		mockFS.EXPECT().Open(gomock.Eq("assets/missing.pdf")).Return(nil, os.ErrNotExist)
 		mockFS.EXPECT().Open(gomock.Eq("assets/index.html")).Return(nil, os.ErrNotExist)
 
-		if req, err := http.NewRequest("GET", "", nil); err != nil {
+		if req, err := http.NewRequest("GET", "/missing.pdf", nil); err != nil {
 			t.Fatalf("Failed to create request: %v", err)
 		} else {
 			response := httptest.NewRecorder()
-
-			req.RequestURI = "missing.pdf"
-
 			handler.ServeHTTP(response, req)
 			require.Equal(t, http.StatusNotFound, response.Code)
 			require.Contains(t, response.Body.String(), "resource not found")
@@ -124,14 +141,12 @@ func TestBHCEStaticHandler(t *testing.T) {
 	t.Run("fail - error retrieving file stats", func(t *testing.T) {
 		mockFS.EXPECT().Open(gomock.Eq("assets/index.html")).Return(assetsIndexMockFile, nil)
 		assetsIndexMockFile.EXPECT().Stat().Return(nil, fmt.Errorf("error retrieving file stats"))
+		assetsIndexMockFile.EXPECT().Close()
 
-		if req, err := http.NewRequest("GET", "", nil); err != nil {
+		if req, err := http.NewRequest("GET", "/index.html", nil); err != nil {
 			t.Fatalf("Failed to create request: %v", err)
 		} else {
 			response := httptest.NewRecorder()
-
-			req.RequestURI = "index.html"
-
 			handler.ServeHTTP(response, req)
 			require.Equal(t, http.StatusInternalServerError, response.Code)
 			require.Contains(t, response.Body.String(), api.ErrorResponseDetailsInternalServerError)

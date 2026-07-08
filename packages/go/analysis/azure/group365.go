@@ -19,17 +19,18 @@ package azure
 import (
 	"context"
 
+	"github.com/specterops/bloodhound/packages/go/graphschema"
 	"github.com/specterops/dawgs/graph"
 )
 
-func NewGroup365EntityDetails(node *graph.Node) Group365Details {
+func NewGroup365EntityDetails(primaryDisplayKinds graphschema.PrimaryDisplayKinds, node *graph.Node) Group365Details {
 
 	return Group365Details{
-		Node: FromGraphNode(node),
+		Node: FromGraphNode(primaryDisplayKinds, node),
 	}
 }
 
-func Group365EntityDetails(db graph.Database, objectID string, hydrateCounts bool) (Group365Details, error) {
+func Group365EntityDetails(db graph.Database, primaryDisplayKinds graphschema.PrimaryDisplayKinds, objectID string, hydrateCounts bool) (Group365Details, error) {
 
 	var details Group365Details
 	return details, db.ReadTransaction(context.Background(), func(tx graph.Transaction) error {
@@ -38,7 +39,7 @@ func Group365EntityDetails(db graph.Database, objectID string, hydrateCounts boo
 			return err
 
 		} else {
-			details = NewGroup365EntityDetails(node)
+			details = NewGroup365EntityDetails(primaryDisplayKinds, node)
 
 			if hydrateCounts {
 				details, err = PopulateGroup365EntityDetailsCounts(tx, node, details)

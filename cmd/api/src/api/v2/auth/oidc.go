@@ -33,7 +33,6 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/specterops/bloodhound/cmd/api/src/api"
 	"github.com/specterops/bloodhound/cmd/api/src/config"
-	"github.com/specterops/bloodhound/cmd/api/src/ctx"
 	"github.com/specterops/bloodhound/cmd/api/src/database"
 	"github.com/specterops/bloodhound/cmd/api/src/database/types/null"
 	"github.com/specterops/bloodhound/cmd/api/src/model"
@@ -156,7 +155,7 @@ func getRedirectURL(hostUrl url.URL, provider model.SSOProvider) string {
 }
 
 func (s ManagementResource) OIDCLoginHandler(response http.ResponseWriter, request *http.Request, ssoProvider model.SSOProvider) {
-	var hostURL = *ctx.Get(request.Context()).Host
+	var hostURL = s.config.RootURL.URL
 
 	if ssoProvider.OIDCProvider == nil {
 		// SSO misconfiguration scenario
@@ -232,7 +231,7 @@ func (s ManagementResource) OIDCCallbackHandler(response http.ResponseWriter, re
 		// SSO misconfiguration scenario
 		slog.WarnContext(request.Context(), fmt.Sprintf("[OIDC] Failed to create OIDC provider: %v", err))
 		api.RedirectToLoginURL(response, request, "Your SSO connection failed due to misconfiguration, please contact your Administrator")
-	} else if claims, err := getOIDCClaims(request.Context(), provider, ssoProvider, pkceVerifier, code); err != nil {
+	} else if claims, err := getOIDCClaims(request.Context(), provider, s.config.RootURL.URL, ssoProvider, pkceVerifier, code); err != nil {
 		slog.WarnContext(request.Context(), fmt.Sprintf("[OIDC] %v", err))
 		api.RedirectToLoginURL(response, request, fmt.Sprintf("Exchange failed: %s", err.Error()))
 	} else if email, err := getEmailFromOIDCClaims(claims); errors.Is(err, ErrEmailMissing) { // Note email claims are not always present so we will check different claim keys for possible email
@@ -251,9 +250,9 @@ func (s ManagementResource) OIDCCallbackHandler(response http.ResponseWriter, re
 }
 
 // OIDC Token exchange adapted from golang.org/x/oauth2
-func exchangeCodeForToken(reqCtx context.Context, ssoProvider model.SSOProvider, tokenUrl string, pkceVerifier *http.Cookie, code string) (*oauth2.Token, error) {
+func exchangeCodeForToken(reqCtx context.Context, hostURL url.URL, ssoProvider model.SSOProvider, tokenUrl string, pkceVerifier *http.Cookie, code string) (*oauth2.Token, error) {
 	var (
-		hostUrl = *ctx.Get(reqCtx).Host
+		hostUrl = hostURL
 		payload = url.Values{
 			"grant_type":    {"authorization_code"},
 			"client_id":     {ssoProvider.OIDCProvider.ClientID},
@@ -318,13 +317,13 @@ func exchangeCodeForToken(reqCtx context.Context, ssoProvider model.SSOProvider,
 	}
 }
 
-func getOIDCClaims(reqCtx context.Context, provider *oidc.Provider, ssoProvider model.SSOProvider, pkceVerifier *http.Cookie, code string) (oidcClaims, error) {
+func getOIDCClaims(reqCtx context.Context, provider *oidc.Provider, hostURL url.URL, ssoProvider model.SSOProvider, pkceVerifier *http.Cookie, code string) (oidcClaims, error) {
 	var (
 		oidcVerifier = provider.Verifier(&oidc.Config{ClientID: ssoProvider.OIDCProvider.ClientID})
 		claims       = oidcClaims{}
 	)
 
-	if token, err := exchangeCodeForToken(reqCtx, ssoProvider, provider.Endpoint().TokenURL, pkceVerifier, code); err != nil {
+	if token, err := exchangeCodeForToken(reqCtx, hostURL, ssoProvider, provider.Endpoint().TokenURL, pkceVerifier, code); err != nil {
 		return claims, fmt.Errorf("token exchange: %v", err)
 	} else if token == nil {
 		return claims, fmt.Errorf("token is nil somehow... abort")

@@ -17,7 +17,6 @@
 package v2
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,8 +30,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/specterops/bloodhound/cmd/api/src/api"
 	"github.com/specterops/bloodhound/cmd/api/src/auth"
-	"github.com/specterops/bloodhound/cmd/api/src/ctx"
-	"github.com/specterops/bloodhound/cmd/api/src/daemons/datapipe"
+	ctx "github.com/specterops/bloodhound/cmd/api/src/bhctx"
 	"github.com/specterops/bloodhound/cmd/api/src/database"
 	"github.com/specterops/bloodhound/cmd/api/src/database/types/null"
 	"github.com/specterops/bloodhound/cmd/api/src/model"
@@ -40,6 +38,7 @@ import (
 	"github.com/specterops/bloodhound/cmd/api/src/queries"
 	"github.com/specterops/bloodhound/cmd/api/src/utils/validation"
 	"github.com/specterops/bloodhound/packages/go/analysis"
+	"github.com/specterops/bloodhound/packages/go/graphschema"
 	"github.com/specterops/bloodhound/packages/go/bhlog/measure"
 	"github.com/specterops/bloodhound/packages/go/graphschema/ad"
 	"github.com/specterops/bloodhound/packages/go/graphschema/azure"
@@ -108,7 +107,7 @@ func (s Resources) GetAssetGroupTags(response http.ResponseWriter, request *http
 				resp = GetAssetGroupTagsResponse{
 					Tags: make([]AssetGroupTagView, 0, len(tags)),
 				}
-				selectorCounts map[int]int
+		selectorCounts model.AssetGroupTagCountsMap
 			)
 
 			if paramIncludeCounts {
@@ -130,7 +129,7 @@ func (s Resources) GetAssetGroupTags(response http.ResponseWriter, request *http
 						return
 					} else {
 						tview.Counts = &AssetGroupTagCounts{
-							Selectors: selectorCounts[tag.ID],
+			Selectors: selectorCounts[tag.ID].Selectors,
 							Members:   n,
 						}
 					}
@@ -170,7 +169,7 @@ func validateSelectorSeeds(graph queries.Graph, seeds []model.SelectorSeed) erro
 func (s *Resources) CreateAssetGroupTagSelector(response http.ResponseWriter, request *http.Request) {
 	var (
 		sel = model.AssetGroupTagSelector{
-			AutoCertify: null.BoolFrom(false), // default if unset
+		AutoCertify: model.SelectorAutoCertifyMethodDisabled, // default if unset
 		}
 		assetTagIdStr = mux.Vars(request)[api.URIPathVariableAssetGroupTagID]
 	)
@@ -180,7 +179,7 @@ func (s *Resources) CreateAssetGroupTagSelector(response http.ResponseWriter, re
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusNotFound, api.ErrorResponseDetailsIDMalformed, request), response)
 	} else if _, err := s.DB.GetAssetGroupTag(request.Context(), assetTagId); err != nil {
 		api.HandleDatabaseError(request, response, err)
-	} else if err := json.NewDecoder(request.Body).Decode(&sel); err != nil {
+	} else if err := api.ReadJSONRequestPayloadLimited(&sel, request); err != nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, api.ErrorResponsePayloadUnmarshalError, request), response)
 	} else if errs := validation.Validate(sel); len(errs) > 0 {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, errs.Error(), request), response)
@@ -197,7 +196,7 @@ func (s *Resources) CreateAssetGroupTagSelector(response http.ResponseWriter, re
 			api.HandleDatabaseError(request, response, err)
 			return
 		} else if !config.Enabled {
-			if err := s.DB.RequestAnalysis(request.Context(), actor.ID.String()); err != nil {
+		if err := s.DB.RequestAnalysis(request.Context(), actor.ID.String(), model.AnalysisModeNoPostProcessing); err != nil {
 				api.HandleDatabaseError(request, response, err)
 				return
 			}
@@ -227,7 +226,7 @@ func (s *Resources) UpdateAssetGroupTagSelector(response http.ResponseWriter, re
 		api.HandleDatabaseError(request, response, err)
 	} else if selector.AssetGroupTagId != assetTagId {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusNotFound, "selector is not part of asset group tag", request), response)
-	} else if err := json.NewDecoder(request.Body).Decode(&selUpdateReq); err != nil {
+	} else if err := api.ReadJSONRequestPayloadLimited(&selUpdateReq, request); err != nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, api.ErrorResponsePayloadUnmarshalError, request), response)
 	} else {
 		// we can update DisabledAt on a default selector
@@ -247,7 +246,7 @@ func (s *Resources) UpdateAssetGroupTagSelector(response http.ResponseWriter, re
 		}
 
 		// we can update AutoCertify on a default selector
-		if selUpdateReq.AutoCertify.Valid {
+		if selUpdateReq.AutoCertify != model.SelectorAutoCertifyMethodDisabled {
 			selector.AutoCertify = selUpdateReq.AutoCertify
 		}
 
@@ -290,7 +289,7 @@ func (s *Resources) UpdateAssetGroupTagSelector(response http.ResponseWriter, re
 				api.HandleDatabaseError(request, response, err)
 				return
 			} else if !config.Enabled {
-				if err := s.DB.RequestAnalysis(request.Context(), actor.ID.String()); err != nil {
+		if err := s.DB.RequestAnalysis(request.Context(), actor.ID.String(), model.AnalysisModeNoPostProcessing); err != nil {
 					api.HandleDatabaseError(request, response, err)
 					return
 				}
@@ -330,7 +329,7 @@ func (s *Resources) DeleteAssetGroupTagSelector(response http.ResponseWriter, re
 			api.HandleDatabaseError(request, response, err)
 			return
 		} else if !config.Enabled {
-			if err := s.DB.RequestAnalysis(request.Context(), actor.ID.String()); err != nil {
+		if err := s.DB.RequestAnalysis(request.Context(), actor.ID.String(), model.AnalysisModeNoPostProcessing); err != nil {
 				api.HandleDatabaseError(request, response, err)
 				return
 			}
@@ -432,13 +431,13 @@ func (s *Resources) GetAssetGroupTagSelectors(response http.ResponseWriter, requ
 
 		if assetGroupTagID, err := strconv.Atoi(assetTagIdStr); err != nil {
 			api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusNotFound, api.ErrorResponseDetailsIDMalformed, request), response)
-		} else if selectorSqlFilter, err := selectorQueryFilter.BuildSQLFilter(); err != nil {
+		} else if _, err := selectorQueryFilter.BuildSQLFilter(); err != nil {
 			api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, "error building SQL for filter", request), response)
-		} else if selectorSeedSqlFilter, err := selectorSeedsQueryFilter.BuildSQLFilter(); err != nil {
+		} else if _, err := selectorSeedsQueryFilter.BuildSQLFilter(); err != nil {
 			api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, "error building SQL for filter", request), response)
 		} else if assetGroupTag, err := s.DB.GetAssetGroupTag(request.Context(), assetGroupTagID); err != nil {
 			api.HandleDatabaseError(request, response, err)
-		} else if selectors, count, err := s.DB.GetAssetGroupTagSelectorsByTagId(request.Context(), assetGroupTagID, selectorSqlFilter, selectorSeedSqlFilter, skip, limit); err != nil {
+		} else if selectors, count, err := s.DB.GetAssetGroupTagSelectorsByTagId(request.Context(), assetGroupTagID); err != nil {
 			api.HandleDatabaseError(request, response, err)
 		} else {
 			var (
@@ -528,7 +527,7 @@ func (s *Resources) GetAssetGroupTagMemberCountsByKind(response http.ResponseWri
 			))
 		}
 
-		primaryNodeKindsCounts, err := s.GraphQuery.GetPrimaryNodeKindCounts(request.Context(), tag.ToKind(), filters...)
+	primaryNodeKindsCounts, err := s.GraphQuery.GetPrimaryNodeKindCounts(request.Context(), nil, tag.ToKind(), filters...)
 		if err != nil {
 			api.HandleDatabaseError(request, response, err)
 		}
@@ -567,7 +566,7 @@ func nodeToAssetGroupMember(node *graph.Node, includeProperties bool) AssetGroup
 		NodeId:        node.ID,
 		ObjectID:      objectID,
 		EnvironmentID: envID,
-		PrimaryKind:   analysis.GetNodeKindDisplayLabel(node),
+		PrimaryKind:   graphschema.GetNodeKindDisplayLabel(nil, node),
 		Name:          name,
 	}
 
@@ -745,7 +744,7 @@ func (s *Resources) PreviewSelectors(response http.ResponseWriter, request *http
 
 	if limit, err := ParseLimitQueryParameter(request.URL.Query(), assetGroupPreviewSelectorDefaultLimit); err != nil {
 		api.WriteErrorResponse(request.Context(), ErrBadQueryParameter(request, model.PaginationQueryParameterLimit, err), response)
-	} else if err := json.NewDecoder(request.Body).Decode(&seeds); err != nil {
+	} else if err := api.ReadJSONRequestPayloadLimited(&seeds, request); err != nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, api.ErrorResponsePayloadUnmarshalError, request), response)
 	} else if errs := validation.Validate(seeds); len(errs) > 0 {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, errs.Error(), request), response)
@@ -755,7 +754,11 @@ func (s *Resources) PreviewSelectors(response http.ResponseWriter, request *http
 	} else if err := validateSelectorSeeds(s.GraphQuery, seeds.Seeds); err != nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, err.Error(), request), response)
 	} else {
-		nodes := datapipe.FetchNodesFromSeeds(request.Context(), s.Graph, seeds.Seeds, model.AssetGroupExpansionMethodAll, limit)
+		nodes, fetchErrs := analysis.FetchNodesFromSeeds(request.Context(), appcfg.GetAGTParameters(request.Context(), s.DB), s.Graph, seeds.Seeds, model.AssetGroupExpansionMethodAll, limit)
+		if len(fetchErrs) > 0 {
+			api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, fetchErrs[0].Error(), request), response)
+			return
+		}
 		for _, node := range nodes {
 			if node.Node != nil {
 				members = append(members, nodeToAssetGroupMember(node.Node, excludeProperties))
@@ -794,7 +797,7 @@ func (s *Resources) SearchAssetGroupTags(response http.ResponseWriter, request *
 		selectors   model.AssetGroupTagSelectors
 	)
 
-	if err := json.NewDecoder(request.Body).Decode(&reqBody); err != nil {
+	if err := api.ReadJSONRequestPayloadLimited(&reqBody, request); err != nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, api.ErrorResponsePayloadUnmarshalError, request), response)
 	} else if !validateAssetGroupTagType(reqBody.TagType) {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, api.ErrorResponseAssetGroupTagInvalid, request), response)

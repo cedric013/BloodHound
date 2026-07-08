@@ -24,6 +24,8 @@ import (
 	"net/url"
 
 	"github.com/specterops/bloodhound/cmd/api/src/test/must"
+	"github.com/specterops/bloodhound/packages/go/headers"
+	"github.com/specterops/bloodhound/packages/go/mediatypes"
 )
 
 type Input struct {
@@ -44,6 +46,7 @@ func SetContext(input *Input, ctx context.Context) {
 
 func BodyBytes(input *Input, body []byte) {
 	input.request.Body = io.NopCloser(bytes.NewReader(body))
+	SetHeader(input, headers.ContentType.String(), mediatypes.ApplicationJson.String())
 }
 
 func BodyString(input *Input, body string) {

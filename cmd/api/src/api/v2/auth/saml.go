@@ -34,7 +34,7 @@ import (
 	"github.com/specterops/bloodhound/cmd/api/src/api"
 	v2 "github.com/specterops/bloodhound/cmd/api/src/api/v2"
 	"github.com/specterops/bloodhound/cmd/api/src/auth"
-	"github.com/specterops/bloodhound/cmd/api/src/ctx"
+	ctx "github.com/specterops/bloodhound/cmd/api/src/bhctx"
 	"github.com/specterops/bloodhound/cmd/api/src/database"
 	"github.com/specterops/bloodhound/cmd/api/src/database/types/null"
 	"github.com/specterops/bloodhound/cmd/api/src/model"
@@ -56,6 +56,11 @@ const (
 )
 
 var ErrSAMLProviderMissing = errors.New("saml provider missing")
+
+func parseLimitedMultipartForm(response http.ResponseWriter, request *http.Request) error {
+	request.Body = http.MaxBytesReader(response, request.Body, api.DefaultAPIPayloadReadLimitBytes)
+	return request.ParseMultipartForm(api.DefaultAPIPayloadReadLimitBytes)
+}
 
 func getMetadataXML(fileHeader *multipart.FileHeader) ([]byte, error) {
 	reader, err := fileHeader.Open()
@@ -145,8 +150,7 @@ func (s ManagementResource) SAMLLoginRedirect(response http.ResponseWriter, requ
 	if ssoProvider, err := s.db.GetSSOProviderBySlug(request.Context(), ssoProviderSlug); err != nil {
 		api.HandleDatabaseError(request, response, err)
 	} else {
-		bheCtx := ctx.FromRequest(request)
-		redirectURL := api.URLJoinPath(*bheCtx.Host, fmt.Sprintf("/api/v2/sso/%s/login", ssoProvider.Slug))
+		redirectURL := api.URLJoinPath(s.config.RootURL.URL, fmt.Sprintf("/api/v2/sso/%s/login", ssoProvider.Slug))
 		http.Redirect(response, request, redirectURL.String(), http.StatusFound)
 	}
 }
@@ -158,8 +162,7 @@ func (s ManagementResource) SAMLCallbackRedirect(response http.ResponseWriter, r
 	if ssoProvider, err := s.db.GetSSOProviderBySlug(request.Context(), ssoProviderSlug); err != nil {
 		api.HandleDatabaseError(request, response, err)
 	} else {
-		bheCtx := ctx.FromRequest(request)
-		redirectURL := api.URLJoinPath(*bheCtx.Host, fmt.Sprintf("/api/v2/sso/%s/callback", ssoProvider.Slug))
+		redirectURL := api.URLJoinPath(s.config.RootURL.URL, fmt.Sprintf("/api/v2/sso/%s/callback", ssoProvider.Slug))
 		http.Redirect(response, request, redirectURL.String(), http.StatusTemporaryRedirect)
 	}
 }
@@ -170,11 +173,11 @@ func (s ManagementResource) ListSAMLSignOnEndpoints(response http.ResponseWriter
 	} else {
 		var (
 			samlSignOnEndpoints = make([]v2.SAMLSignOnEndpoint, len(samlProviders))
-			requestContext      = ctx.Get(request.Context())
+			rootURL             = s.config.RootURL.URL
 		)
 
 		for idx, samlProvider := range samlProviders {
-			samlProvider.FormatSAMLProviderURLs(*requestContext.Host)
+			samlProvider.FormatSAMLProviderURLs(rootURL)
 
 			samlSignOnEndpoints[idx].Name = samlProvider.Name
 			samlSignOnEndpoints[idx].InitiationURL = samlProvider.ServiceProviderInitiationURI
@@ -191,7 +194,7 @@ func (s ManagementResource) ListSAMLProviders(response http.ResponseWriter, requ
 		api.HandleDatabaseError(request, response, err)
 	} else {
 		for _, samlProvider := range samlProviders {
-			samlProvider.FormatSAMLProviderURLs(*ctx.Get(request.Context()).Host)
+			samlProvider.FormatSAMLProviderURLs(s.config.RootURL.URL)
 		}
 		api.WriteBasicResponse(request.Context(), v2.ListSAMLProvidersResponse{SAMLProviders: samlProviders}, http.StatusOK, response)
 	}
@@ -212,7 +215,7 @@ func (s ManagementResource) GetSAMLProvider(response http.ResponseWriter, reques
 }
 
 func (s ManagementResource) CreateSAMLProviderMultipart(response http.ResponseWriter, request *http.Request) {
-	if err := request.ParseMultipartForm(api.DefaultAPIPayloadReadLimitBytes); err != nil {
+	if err := parseLimitedMultipartForm(response, request); err != nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, err.Error(), request), response)
 	} else if providerName, err := getProviderNameFromMultipartRequest(request.MultipartForm, true); err != nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, err.Error(), request), response)
@@ -265,7 +268,7 @@ func (s ManagementResource) DeleteSAMLProvider(response http.ResponseWriter, req
 func (s ManagementResource) UpdateSAMLProviderRequest(response http.ResponseWriter, request *http.Request, ssoProvider model.SSOProvider) {
 	if ssoProvider.SAMLProvider == nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusNotFound, api.ErrorResponseDetailsResourceNotFound, request), response)
-	} else if err := request.ParseMultipartForm(api.DefaultAPIPayloadReadLimitBytes); err != nil {
+	} else if err := parseLimitedMultipartForm(response, request); err != nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, err.Error(), request), response)
 	} else if providerName, err := getProviderNameFromMultipartRequest(request.MultipartForm, false); err != nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusBadRequest, err.Error(), request), response)
@@ -340,7 +343,7 @@ func (s ManagementResource) ServeMetadata(response http.ResponseWriter, request 
 		api.HandleDatabaseError(request, response, err)
 	} else if ssoProvider.SAMLProvider == nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusNotFound, api.ErrorResponseDetailsResourceNotFound, request), response)
-	} else if serviceProvider, err := auth.NewServiceProvider(*ctx.Get(request.Context()).Host, s.config, *ssoProvider.SAMLProvider); err != nil {
+	} else if serviceProvider, err := auth.NewServiceProvider(s.config.RootURL.URL, s.config, *ssoProvider.SAMLProvider); err != nil {
 		api.WriteErrorResponse(request.Context(), api.BuildErrorResponse(http.StatusInternalServerError, err.Error(), request), response)
 	} else {
 		// Note: This is the samlsp metadata tied to authenticate flow and will not be the same as the XML metadata used to import the SAML provider initially
@@ -380,7 +383,7 @@ func (s ManagementResource) SAMLLoginHandler(response http.ResponseWriter, reque
 	if ssoProvider.SAMLProvider == nil {
 		// SAML misconfiguration scenario
 		api.RedirectToLoginURL(response, request, "Your SSO connection failed due to misconfiguration, please contact your Administrator")
-	} else if serviceProvider, err := auth.NewServiceProvider(*ctx.Get(request.Context()).Host, s.config, *ssoProvider.SAMLProvider); err != nil {
+	} else if serviceProvider, err := auth.NewServiceProvider(s.config.RootURL.URL, s.config, *ssoProvider.SAMLProvider); err != nil {
 		slog.WarnContext(request.Context(), fmt.Sprintf("[SAML] Service provider creation failed: %v", err))
 		// Technical issues scenario
 		api.RedirectToLoginURL(response, request, "Your SSO connection failed due to misconfiguration, please contact your Administrator")
@@ -437,7 +440,7 @@ func (s ManagementResource) SAMLCallbackHandler(response http.ResponseWriter, re
 	if ssoProvider.SAMLProvider == nil {
 		// SAML misconfiguration
 		api.RedirectToLoginURL(response, request, "Your SSO connection failed due to misconfiguration, please contact your Administrator")
-	} else if serviceProvider, err := auth.NewServiceProvider(*ctx.Get(request.Context()).Host, s.config, *ssoProvider.SAMLProvider); err != nil {
+	} else if serviceProvider, err := auth.NewServiceProvider(s.config.RootURL.URL, s.config, *ssoProvider.SAMLProvider); err != nil {
 		slog.WarnContext(request.Context(), fmt.Sprintf("[SAML] Service provider creation failed: %v", err))
 		api.RedirectToLoginURL(response, request, "Your SSO connection failed due to misconfiguration, please contact your Administrator")
 	} else if err := request.ParseForm(); err != nil {

@@ -30,7 +30,7 @@ import (
 	"github.com/specterops/bloodhound/cmd/api/src/api"
 	"github.com/specterops/bloodhound/cmd/api/src/auth"
 	"github.com/specterops/bloodhound/cmd/api/src/config"
-	"github.com/specterops/bloodhound/cmd/api/src/ctx"
+	ctx "github.com/specterops/bloodhound/cmd/api/src/bhctx"
 	"github.com/specterops/bloodhound/cmd/api/src/database/mocks"
 	oidcmock "github.com/specterops/bloodhound/cmd/api/src/services/oidc/mocks"
 	"github.com/stretchr/testify/assert"
@@ -46,7 +46,7 @@ import (
 func TestManagementResource_CreateOIDCProvider(t *testing.T) {
 	var (
 		mockCtrl          = gomock.NewController(t)
-		resources, mockDB = apitest.NewAuthManagementResource(mockCtrl)
+		resources, mockDB, _ = apitest.NewAuthManagementResource(mockCtrl)
 	)
 	defer mockCtrl.Finish()
 
@@ -167,7 +167,7 @@ func TestManagementResource_CreateOIDCProvider(t *testing.T) {
 func TestManagementResource_UpdateOIDCProvider(t *testing.T) {
 	var (
 		mockCtrl          = gomock.NewController(t)
-		resources, mockDB = apitest.NewAuthManagementResource(mockCtrl)
+		resources, mockDB, _ = apitest.NewAuthManagementResource(mockCtrl)
 		baseProvider      = model.SSOProvider{
 			Type: model.SessionAuthProviderOIDC,
 			Name: "Gotham Net",
@@ -434,7 +434,7 @@ func TestManagementResource_OIDCLoginHandler(t *testing.T) {
 			},
 			expected: expected{
 				responseCode:   http.StatusFound,
-				responseHeader: http.Header{"Location": []string{"?access_type=offline&client_id=test-client-id&code_challenge=challenge&code_challenge_method=S256&redirect_uri=%2Fapi%2Fv2%2Fsso%2Fslug%2Flogin%2Fapi%2Fv2%2Fsso%2Ftest-provider%2Fcallback&response_mode=form_post&response_type=code&scope=openid+profile+email&state=state"}, "Set-Cookie": []string{"pkce=pkce; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=None", "state=state; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=None"}},
+				responseHeader: http.Header{"Location": []string{"?access_type=offline&client_id=test-client-id&code_challenge=challenge&code_challenge_method=S256&redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Fv2%2Fsso%2Ftest-provider%2Fcallback&response_mode=form_post&response_type=code&scope=openid+profile+email&state=state"}, "Set-Cookie": []string{"pkce=pkce; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=None", "state=state; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=None"}},
 			},
 		},
 	}
@@ -451,8 +451,10 @@ func TestManagementResource_OIDCLoginHandler(t *testing.T) {
 
 			request := testCase.buildRequest()
 			testCase.setupMocks(t, mocks)
+			cfg, err := config.NewDefaultConfiguration()
+			assert.NoError(t, err)
 
-			resource := v2auth.NewManagementResource(config.Configuration{}, mocks.mockDatabase, auth.Authorizer{}, nil)
+			resource := v2auth.NewManagementResource(cfg, mocks.mockDatabase, auth.Authorizer{}, nil)
 			resource.OIDC = mocks.mockOIDC
 
 			response := httptest.NewRecorder()
